@@ -63,8 +63,10 @@ typedef struct {
     CGEventRef original;
 } FievelInputEvent;
 
-static NSWindow *overlay_window;
-static NSView *overlay_view;
+// One overlay window per screen: with "Displays have separate Spaces" enabled,
+// a single window spanning several displays is only shown on one of them.
+static NSMutableArray<NSWindow *> *overlay_windows;
+static NSArray<NSValue *> *overlay_screen_frames;
 static NSStatusItem *menu_bar_status_item;
 static NSImage *menu_bar_icon;
 static NSMenuItem *fievel_odometer_item;
@@ -163,9 +165,14 @@ static FievelMenuTarget *menu_target;
 
 - (void)drawRect:(NSRect)dirtyRect {
     [super drawRect:dirtyRect];
+    NSPoint origin = self.window.frame.origin;
     if (!hints_hidden) {
         for (NSDictionary *item in hint_items) {
             NSRect rect = [(NSValue *)item[@"rect"] rectValue];
+            rect = NSOffsetRect(rect, -origin.x, -origin.y);
+            if (!NSIntersectsRect(rect, self.bounds)) {
+                continue;
+            }
             NSColor *fill = item[@"fill"];
             NSColor *border = item[@"border"];
             if ([item[@"debugDot"] boolValue]) {
@@ -206,13 +213,12 @@ static FievelMenuTarget *menu_target;
         }
     }
 
-    if (indicator_visible) {
-        NSScreen *screen = NSScreen.mainScreen;
-        NSRect screenFrame = screen.frame;
+    if (indicator_visible && self.window.screen == NSScreen.mainScreen) {
+        NSRect screenFrame = NSScreen.mainScreen.frame;
         NSString *label = indicator_label ?: (indicator_locked ? @"HOLD" : @"fievel");
         NSRect rect = NSMakeRect(
-            NSMinX(screenFrame) - NSMinX(overlay_window.frame) + 12,
-            NSMinY(screenFrame) - NSMinY(overlay_window.frame) + 12,
+            NSMinX(screenFrame) - origin.x + 12,
+            NSMinY(screenFrame) - origin.y + 12,
             MAX(72, label.length * 8 + 18),
             24
         );
@@ -229,8 +235,10 @@ static FievelMenuTarget *menu_target;
     }
 
     if (CFAbsoluteTimeGetCurrent() < cursor_pulse_until) {
-        NSPoint window_point = [overlay_window convertPointFromScreen:cursor_pulse_position];
-        NSPoint center = [overlay_view convertPoint:window_point fromView:nil];
+        NSPoint center = NSMakePoint(
+            cursor_pulse_position.x - origin.x,
+            cursor_pulse_position.y - origin.y
+        );
         for (NSDictionary *ring in @[
             @{ @"radius": @52, @"width": @4, @"alpha": @0.72 },
             @{ @"radius": @35, @"width": @5, @"alpha": @0.92 },
@@ -320,8 +328,23 @@ static bool fievel_ui_set_menu_bar_image(NSImage *image) {
     return true;
 }
 
+static NSArray<NSValue *> *fievel_current_screen_frames(void) {
+    NSMutableArray<NSValue *> *frames = [NSMutableArray array];
+    for (NSScreen *screen in NSScreen.screens) {
+        [frames addObject:[NSValue valueWithRect:screen.frame]];
+    }
+    return frames;
+}
+
+static void fievel_overlay_redraw(void) {
+    for (NSWindow *window in overlay_windows) {
+        [window.contentView setNeedsDisplay:YES];
+    }
+}
+
 static void fievel_ui_ensure(void) {
-    if (overlay_window != nil) {
+    NSArray<NSValue *> *frames = fievel_current_screen_frames();
+    if (overlay_windows != nil && [frames isEqualToArray:overlay_screen_frames]) {
         return;
     }
     [NSApplication sharedApplication];
@@ -329,28 +352,39 @@ static void fievel_ui_ensure(void) {
     if (menu_bar_status_item == nil) {
         fievel_ui_set_menu_bar_image(menu_bar_icon);
     }
-    NSRect frame = NSZeroRect;
-    for (NSScreen *screen in NSScreen.screens) {
-        frame = NSIsEmptyRect(frame) ? screen.frame : NSUnionRect(frame, screen.frame);
+    bool first_setup = overlay_windows == nil;
+    // Rebuild the overlays whenever displays are added, removed, or rearranged.
+    for (NSWindow *window in overlay_windows) {
+        [window orderOut:nil];
     }
-    overlay_window = [[NSWindow alloc] initWithContentRect:frame
-        styleMask:NSWindowStyleMaskBorderless
-        backing:NSBackingStoreBuffered
-        defer:NO];
-    overlay_window.opaque = NO;
-    overlay_window.backgroundColor = NSColor.clearColor;
-    overlay_window.ignoresMouseEvents = YES;
-    overlay_window.hasShadow = NO;
-    overlay_window.level = NSStatusWindowLevel + 1;
-    overlay_window.collectionBehavior =
-        NSWindowCollectionBehaviorCanJoinAllSpaces |
-        NSWindowCollectionBehaviorStationary |
-        NSWindowCollectionBehaviorIgnoresCycle;
-    overlay_view = [[FievelOverlayView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
-    overlay_window.contentView = overlay_view;
-    hint_items = @[];
-    [overlay_window orderFrontRegardless];
-    [NSApp activateIgnoringOtherApps:YES];
+    overlay_windows = [NSMutableArray array];
+    overlay_screen_frames = frames;
+    for (NSValue *value in frames) {
+        NSRect frame = value.rectValue;
+        NSWindow *window = [[NSWindow alloc] initWithContentRect:frame
+            styleMask:NSWindowStyleMaskBorderless
+            backing:NSBackingStoreBuffered
+            defer:NO];
+        window.releasedWhenClosed = NO;
+        window.opaque = NO;
+        window.backgroundColor = NSColor.clearColor;
+        window.ignoresMouseEvents = YES;
+        window.hasShadow = NO;
+        window.level = NSStatusWindowLevel + 1;
+        window.collectionBehavior =
+            NSWindowCollectionBehaviorCanJoinAllSpaces |
+            NSWindowCollectionBehaviorStationary |
+            NSWindowCollectionBehaviorIgnoresCycle;
+        window.contentView = [[FievelOverlayView alloc]
+            initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
+        [window setFrame:frame display:NO];
+        [window orderFrontRegardless];
+        [overlay_windows addObject:window];
+    }
+    if (first_setup) {
+        hint_items = @[];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
 }
 
 bool fievel_ui_init(const uint8_t *icon_data, size_t icon_size) {
@@ -453,7 +487,7 @@ void fievel_ui_set_indicator(bool visible, bool locked, const char *label) {
             indicator_visible = visible;
             indicator_locked = locked;
             indicator_label = indicator_label_copy;
-            [overlay_view setNeedsDisplay:YES];
+            fievel_overlay_redraw();
         }
     });
 }
@@ -507,8 +541,8 @@ void fievel_ui_set_hints(
                 NSString *label =
                     hint->label == NULL ? @"" : [NSString stringWithUTF8String:hint->label];
                 NSRect rect = NSMakeRect(
-                    hint->x - NSMinX(overlay_window.frame),
-                    hint->y - NSMinY(overlay_window.frame),
+                    hint->x,
+                    hint->y,
                     hint->width,
                     hint->height
                 );
@@ -527,7 +561,7 @@ void fievel_ui_set_hints(
             }
             hint_items = [items copy];
             hints_hidden = hidden;
-            [overlay_view setNeedsDisplay:YES];
+            fievel_overlay_redraw();
             for (size_t i = 0; i < count; i++) {
                 free((void *)hint_copy[i].label);
             }
@@ -542,7 +576,7 @@ void fievel_ui_clear_hints(void) {
             fievel_ui_ensure();
             hint_items = @[];
             hints_hidden = false;
-            [overlay_view setNeedsDisplay:YES];
+            fievel_overlay_redraw();
         }
     });
 }
@@ -552,7 +586,7 @@ void fievel_ui_pump(void) {
         fievel_ui_ensure();
         if (cursor_pulse_until > 0 && CFAbsoluteTimeGetCurrent() >= cursor_pulse_until) {
             cursor_pulse_until = 0;
-            [overlay_view setNeedsDisplay:YES];
+            fievel_overlay_redraw();
         }
         NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:0];
         NSEvent *event;
@@ -572,8 +606,10 @@ void fievel_ui_locate_cursor(void) {
             fievel_ui_ensure();
             cursor_pulse_position = NSEvent.mouseLocation;
             cursor_pulse_until = CFAbsoluteTimeGetCurrent() + 0.75;
-            [overlay_window orderFrontRegardless];
-            [overlay_view setNeedsDisplay:YES];
+            for (NSWindow *window in overlay_windows) {
+                [window orderFrontRegardless];
+            }
+            fievel_overlay_redraw();
         }
     });
 }
@@ -593,6 +629,48 @@ bool fievel_request_screen_capture_permission(void) {
         CGRequestScreenCaptureAccess();
     }
     return CGPreflightScreenCaptureAccess();
+}
+
+// Display holding the focused window of the frontmost app, falling back to the
+// display under the pointer. Returns false when neither can be determined.
+static bool fievel_focused_display(CGDirectDisplayID *display_out) {
+    CGPoint point = CGPointZero;
+    bool have_point = false;
+    AXUIElementRef system = AXUIElementCreateSystemWide();
+    AXUIElementRef app = NULL;
+    AXUIElementRef window = NULL;
+    if (system != NULL &&
+        AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute, (CFTypeRef *)&app) == kAXErrorSuccess &&
+        app != NULL &&
+        AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&window) == kAXErrorSuccess &&
+        window != NULL) {
+        AXValueRef position_value = NULL;
+        AXValueRef size_value = NULL;
+        CGPoint position;
+        CGSize size;
+        if (AXUIElementCopyAttributeValue(window, kAXPositionAttribute, (CFTypeRef *)&position_value) == kAXErrorSuccess &&
+            AXUIElementCopyAttributeValue(window, kAXSizeAttribute, (CFTypeRef *)&size_value) == kAXErrorSuccess &&
+            AXValueGetValue(position_value, kAXValueCGPointType, &position) &&
+            AXValueGetValue(size_value, kAXValueCGSizeType, &size)) {
+            point = CGPointMake(position.x + size.width / 2, position.y + size.height / 2);
+            have_point = true;
+        }
+        if (position_value != NULL) CFRelease(position_value);
+        if (size_value != NULL) CFRelease(size_value);
+    }
+    if (window != NULL) CFRelease(window);
+    if (app != NULL) CFRelease(app);
+    if (system != NULL) CFRelease(system);
+    if (!have_point) {
+        CGEventRef event = CGEventCreate(NULL);
+        if (event == NULL) {
+            return false;
+        }
+        point = CGEventGetLocation(event);
+        CFRelease(event);
+    }
+    uint32_t matches = 0;
+    return CGGetDisplaysWithPoint(point, 1, display_out, &matches) == kCGErrorSuccess && matches == 1;
 }
 
 bool fievel_capture_screens(FievelCapture **captures_out, size_t *count_out) {
@@ -615,6 +693,17 @@ bool fievel_capture_screens(FievelCapture **captures_out, size_t *count_out) {
         free(display_ids);
         free(captures);
         return false;
+    }
+    // Hints only cover the display holding the focused window.
+    CGDirectDisplayID focused_display;
+    if (fievel_focused_display(&focused_display)) {
+        for (uint32_t i = 0; i < display_count; i++) {
+            if (display_ids[i] == focused_display) {
+                display_ids[0] = focused_display;
+                display_count = 1;
+                break;
+            }
+        }
     }
     size_t captured = 0;
     __block SCShareableContent *shareable_content = nil;
