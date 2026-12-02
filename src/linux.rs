@@ -27,6 +27,8 @@ use std::{
 
 #[path = "odometer.rs"]
 mod odometer;
+#[path = "touchpad.rs"]
+mod touchpad;
 
 const KEYBOARD_NAME: &str = "fievel keyboard";
 const MOUSE_NAME: &str = "fievel pointer";
@@ -597,6 +599,7 @@ fn event_loop(
     indicator: &mut Indicator,
     scanner: &mut KeyboardScanner,
     device: Option<PathBuf>,
+    typing_mute: &mut touchpad::TypingMute,
 ) -> io::Result<()> {
     let mut last = Instant::now();
     let mut next_scan = last + RESCAN_INTERVAL;
@@ -605,6 +608,7 @@ fn event_loop(
     let mut suppressed_keys = std::collections::BTreeSet::new();
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
+        typing_mute.advance(now);
         if hint_mode.is_none() {
             outputs.emit(engine.advance(now.duration_since(last)))?;
             indicator.update(
@@ -632,6 +636,9 @@ fn event_loop(
                         let key = KeyCode(event.code());
                         let value = event.value();
                         let changed = held.key(index, key, value);
+                        if value != 0 {
+                            typing_mute.note_key(now);
+                        }
                         if suppressed_keys.contains(&key) {
                             if value == 0 && !held.contains(key) {
                                 suppressed_keys.remove(&key);
@@ -1011,6 +1018,11 @@ fn run_with_args(args: Args) -> Result<(), Box<dyn Error>> {
             .filter_map(|(_, input)| input.supported_keys()),
     );
     validate_input_keys(&available, &config)?;
+    let mut typing_mute = if config.touchpad.typing_mute {
+        touchpad::TypingMute::start(Duration::from_secs_f64(config.touchpad.timeout))?
+    } else {
+        touchpad::TypingMute::disabled()
+    };
     let mut held = HeldKeys::new(grabbed.len());
     eprintln!(
         "{} {:?} for Free Mouse Mode; Ctrl+C exits.",
@@ -1051,6 +1063,7 @@ fn run_with_args(args: Args) -> Result<(), Box<dyn Error>> {
             &mut indicator,
             &mut scanner,
             device,
+            &mut typing_mute,
         )
     })();
     indicator.clear();
@@ -1062,6 +1075,7 @@ fn run_with_args(args: Args) -> Result<(), Box<dyn Error>> {
             ungrab = Err(error);
         }
     }
+    typing_mute.release();
     let saved = odometer.finish();
     if let Err(error) = &saved {
         eprintln!("Cannot save odometer: {error}");

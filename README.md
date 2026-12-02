@@ -273,6 +273,27 @@ Hold the configured scroll up+down keys together to send Home, or scroll
 left+right to send End, in either press order.
 Set `home_end_enabled = false` to disable these shortcuts.
 
+## Touchpad typing mute (Linux)
+
+Fievel grabs your keyboard exclusively, which means libinput no longer sees
+keystrokes — and its built-in "disable touchpad while typing" silently stops
+working, so palm contacts drift the cursor while you type. `typing_mute`
+restores that protection inside Fievel:
+
+```toml
+[touchpad]
+typing_mute = true
+timeout = 0.3
+```
+
+While keys are pressed, Fievel holds an `EVIOCGRAB` on each detected
+touchpad (multitouch devices with a finger tool; pen tablets are skipped),
+so their events reach Fievel instead of the desktop. `timeout` seconds
+after the last keystroke the pads are released and libinput owns them
+entirely again — gestures, tap-to-click, and every libinput setting are
+untouched outside the mute window. Touchpads are detected at startup;
+replugging one requires restarting Fievel.
+
 ## Hint mode
 
 Press **Super+Space** for left-click hints or **Super+I** for right-click hints.

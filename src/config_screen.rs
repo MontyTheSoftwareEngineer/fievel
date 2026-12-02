@@ -30,6 +30,7 @@ struct EditorConfig {
     easing: EditorEasing,
     keys: EditorKeys,
     keycast: EditorKeycast,
+    touchpad: EditorTouchpad,
     hints: EditorHints,
     remap: EditorRemap,
 }
@@ -83,6 +84,13 @@ struct EditorKeycast {
     enabled: bool,
     hotkey: String,
     max_keys: usize,
+    timeout: f64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct EditorTouchpad {
+    typing_mute: bool,
     timeout: f64,
 }
 
@@ -212,6 +220,10 @@ impl From<&Config> for EditorConfig {
                 hotkey: editor_key(config.keycast.hotkey),
                 max_keys: config.keycast.max_keys,
                 timeout: config.keycast.timeout,
+            },
+            touchpad: EditorTouchpad {
+                typing_mute: config.touchpad.typing_mute,
+                timeout: config.touchpad.timeout,
             },
             hints: EditorHints {
                 recursive_grid_enabled: config.hints.recursive_grid_enabled,
@@ -824,6 +836,10 @@ const CONFIG_PAGE: &str = r##"<!doctype html>
         { path: "keycast.hotkey", label: "Keycast hotkey", kind: "key" },
         { path: "keycast.max_keys", label: "Maximum displayed keys", kind: "number", min: 1, max: 32, step: 1 },
         { path: "keycast.timeout", label: "Display timeout (seconds)", kind: "number", min: 0.0001, max: 60, step: 0.1 }
+      ]},
+      { title: "Touchpad", fields: [
+        { path: "touchpad.typing_mute", label: "Mute touchpads while typing", kind: "checkbox", help: "Linux only. Holds the touchpad while keys are pressed and releases it after a short pause." },
+        { path: "touchpad.timeout", label: "Touchpad release delay (seconds)", kind: "number", min: 0.0001, max: 10, step: 0.1 }
       ]},
       { title: "Hints and appearance", fields: [
         { path: "hints.recursive_grid_enabled", label: "Enable recursive grid", kind: "checkbox" },

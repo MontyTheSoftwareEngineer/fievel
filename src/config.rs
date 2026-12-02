@@ -20,6 +20,7 @@ pub struct Config {
     pub easing: Easing,
     pub keys: Keys,
     pub keycast: Keycast,
+    pub touchpad: Touchpad,
     pub hints: Hints,
     pub remap: crate::remap::RemapConfig,
 }
@@ -66,6 +67,7 @@ impl Default for Config {
             easing: Easing::default(),
             keys: Keys::default(),
             keycast: Keycast::default(),
+            touchpad: Touchpad::default(),
             hints: Hints::default(),
             remap: crate::remap::RemapConfig::default(),
         }
@@ -89,6 +91,22 @@ impl Default for Keycast {
             hotkey: K::KEY_ESC,
             max_keys: 8,
             timeout: 3.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Touchpad {
+    pub typing_mute: bool,
+    pub timeout: f64,
+}
+
+impl Default for Touchpad {
+    fn default() -> Self {
+        Self {
+            typing_mute: false,
+            timeout: 0.3,
         }
     }
 }
@@ -616,6 +634,8 @@ fn reset_config_value(config: &mut Config, path: &str) -> bool {
         "keycast.hotkey" => config.keycast.hotkey = defaults.keycast.hotkey,
         "keycast.max_keys" => config.keycast.max_keys = defaults.keycast.max_keys,
         "keycast.timeout" => config.keycast.timeout = defaults.keycast.timeout,
+        "touchpad.typing_mute" => config.touchpad.typing_mute = defaults.touchpad.typing_mute,
+        "touchpad.timeout" => config.touchpad.timeout = defaults.touchpad.timeout,
         "speeds.normal" => config.speeds.normal = defaults.speeds.normal,
         "speeds.slow" => config.speeds.slow = defaults.speeds.slow,
         "speeds.fast" => config.speeds.fast = defaults.speeds.fast,
@@ -842,6 +862,7 @@ impl Config {
                 "easing",
                 "keys",
                 "keycast",
+                "touchpad",
                 "hints",
                 "remap",
             ],
@@ -889,6 +910,24 @@ impl Config {
                 "timeout",
                 "keycast.timeout",
                 &mut config.keycast.timeout,
+                &mut changed,
+            );
+        }
+
+        if let Some(table) = config_section(root, "touchpad", "touchpad") {
+            warn_unknown_fields(table, &["typing_mute", "timeout"], "touchpad");
+            apply_value(
+                table,
+                "typing_mute",
+                "touchpad.typing_mute",
+                &mut config.touchpad.typing_mute,
+                &mut changed,
+            );
+            apply_value(
+                table,
+                "timeout",
+                "touchpad.timeout",
+                &mut config.touchpad.timeout,
                 &mut changed,
             );
         }
@@ -1560,6 +1599,13 @@ impl Config {
                 ("timeout", Value::Float(self.keycast.timeout)),
             ]),
         );
+        root.insert(
+            "touchpad".to_owned(),
+            toml_table([
+                ("typing_mute", Value::Boolean(self.touchpad.typing_mute)),
+                ("timeout", Value::Float(self.touchpad.timeout)),
+            ]),
+        );
 
         let hint_keys = toml_table([
             ("left", toml_chord(&self.hints.keys.left)),
@@ -1746,6 +1792,15 @@ impl Config {
         {
             return Err(
                 "keycast.hotkey must differ from Free Mouse Mode activation, control keys, and keys.config_screen"
+                    .to_owned(),
+            );
+        }
+        if !self.touchpad.timeout.is_finite()
+            || self.touchpad.timeout <= 0.0
+            || self.touchpad.timeout > 10.0
+        {
+            return Err(
+                "touchpad.timeout: must be finite, greater than zero, and at most 10 seconds"
                     .to_owned(),
             );
         }
@@ -2175,6 +2230,34 @@ mod tests {
             "[keys]\nfree_mouse = 'leftalt+space'\n[keycast]\nenabled = true\nhotkey = 'leftalt'"
         )
         .is_ok());
+    }
+
+    #[test]
+    fn touchpad_typing_mute_defaults_and_timeout_validation() {
+        let config = Config::parse("").unwrap();
+        assert!(!config.touchpad.typing_mute);
+        assert_eq!(config.touchpad.timeout, 0.3);
+        let config = Config::parse("[touchpad]\ntyping_mute = true\ntimeout = 0.8").unwrap();
+        assert!(config.touchpad.typing_mute);
+        assert_eq!(config.touchpad.timeout, 0.8);
+        // Invalid timeouts warn and keep the default during parsing.
+        for text in [
+            "timeout = 0",
+            "timeout = -1",
+            "timeout = 11",
+            "timeout = nan",
+            "timeout = inf",
+        ] {
+            let config = Config::parse(&format!("[touchpad]\n{text}")).unwrap();
+            assert_eq!(config.touchpad.timeout, 0.3, "{text}");
+        }
+        // validate() rejects the same values for constructed configs.
+        for timeout in [0.0, -1.0, 11.0, f64::NAN, f64::INFINITY] {
+            let mut config = Config::default();
+            config.touchpad.timeout = timeout;
+            let error = config.validate().unwrap_err();
+            assert!(error.to_string().contains("touchpad.timeout"), "{timeout}");
+        }
     }
 
     #[test]
